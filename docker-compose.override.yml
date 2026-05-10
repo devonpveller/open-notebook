@@ -1,0 +1,52 @@
+# =============================================================================
+# Open Notebook fork — tailnet-safe hardening layer
+# Auto-merged on top of docker-compose.yml by `docker compose up`.
+# Reads secrets from sibling .env file (NOT committed).
+# See FORK_HARDENING.md for the threat model behind each setting.
+#
+# This file deliberately exists alongside the upstream docker-compose.yml so
+# upstream merges never conflict. !reset / !override tags require Compose
+# v2.20+; install Docker Desktop 4.27+ if `docker compose config` rejects them.
+# =============================================================================
+
+services:
+  surrealdb:
+    # Finding #1: do not expose the DB port on the host. open_notebook reaches
+    # surrealdb over the internal compose network at ws://surrealdb:8000/rpc.
+    # !reset forces replacement — Compose otherwise *appends* override ports.
+    ports: !reset []
+
+    # Finding #1: replace hardcoded `--user root --pass root` with values
+    # from .env. Shell-form preserved to match upstream layout.
+    command: start --log info --user ${SURREAL_USER} --pass ${SURREAL_PASSWORD} rocksdb:/mydata/mydatabase.db
+
+    environment:
+      # Finding #9: disable experimental GraphQL endpoint (extra attack
+      # surface, no auth controls).
+      - SURREAL_EXPERIMENTAL_GRAPHQL=false
+
+  open_notebook:
+    # Finding #7: bind UI/API to loopback only. Tailnet peers cannot reach
+    # 127.0.0.1 directly — to expose, run `tailscale serve` (see
+    # FORK_HARDENING.md) so Tailscale ACLs and HTTPS gate access.
+    # !override forces replacement instead of append.
+    ports: !override
+      - "127.0.0.1:8503:8502"  # Web UI
+      - "127.0.0.1:5055:5055"  # REST API
+
+    environment:
+      # Finding #2: enable bearer-token auth. Without this var the upstream
+      # middleware (api/auth.py:32-33) silently allows every request.
+      - OPEN_NOTEBOOK_PASSWORD=${OPEN_NOTEBOOK_PASSWORD}
+
+      # Finding #4: replace upstream wildcard CORS default.
+      - CORS_ORIGINS=${CORS_ORIGINS}
+
+      # Finding #1: surreal client credentials must match the new server creds.
+      - SURREAL_USER=${SURREAL_USER}
+      - SURREAL_PASSWORD=${SURREAL_PASSWORD}
+
+      # Finding #3: pull encryption key from .env instead of the value
+      # checked into upstream docker-compose.yml. Same value for now to
+      # preserve existing stored API keys; see FORK_HARDENING.md to rotate.
+      - OPEN_NOTEBOOK_ENCRYPTION_KEY=${OPEN_NOTEBOOK_ENCRYPTION_KEY}
