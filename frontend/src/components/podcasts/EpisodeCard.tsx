@@ -138,71 +138,83 @@ function extractTranscriptEntries(transcript: unknown): TranscriptEntry[] {
   return []
 }
 
+function formatDuration(seconds?: number | null): string | null {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) {
+    return null
+  }
+  const total = Math.round(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
+// Points straight at the streaming API endpoint. preload="none" means no audio
+// bytes are fetched until the user presses play; the backend honors HTTP Range,
+// so playback starts immediately without downloading the whole file.
+function EpisodeAudio({ src }: { src?: string }) {
+  const { t } = useTranslation()
+  const [failed, setFailed] = useState(false)
+  const [retryKey, setRetryKey] = useState(0)
+
+  if (!src) {
+    return null
+  }
+
+  if (failed) {
+    return (
+      <div className="flex items-center gap-3">
+        <p className="text-sm text-destructive">{t('podcasts.audioUnavailable')}</p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setFailed(false)
+            setRetryKey((key) => key + 1)
+          }}
+        >
+          <RefreshCcw className="mr-2 h-4 w-4" />
+          {t('podcasts.retry')}
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <audio
+      key={retryKey}
+      controls
+      preload="none"
+      src={src}
+      className="w-full"
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
 export function EpisodeCard({ episode, onDelete, deleting, onRetry, retrying }: EpisodeCardProps) {
   const { t, language } = useTranslation()
   const [audioSrc, setAudioSrc] = useState<string | undefined>()
-  const [audioError, setAudioError] = useState<string | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
 
   const outlineSegments = useMemo(() => extractOutlineSegments(episode.outline), [episode.outline])
   const transcriptEntries = useMemo(() => extractTranscriptEntries(episode.transcript), [episode.transcript])
 
+  // Only resolves the API base into a direct URL — no audio is fetched here.
   useEffect(() => {
-    let revokeUrl: string | undefined
-    setAudioError(null)
-
-    // If backend exposed a protected endpoint, fetch it with auth headers
-    const loadProtectedAudio = async () => {
-      // First resolve the audio URL
-      const directAudioUrl = await resolvePodcastAssetUrl(episode.audio_url ?? episode.audio_file)
-
-      if (!directAudioUrl || !episode.audio_url) {
-        setAudioSrc(directAudioUrl)
-        return
+    let cancelled = false
+    void resolvePodcastAssetUrl(episode.audio_url ?? episode.audio_file).then((url) => {
+      if (!cancelled) {
+        setAudioSrc(url)
       }
-
-      try {
-        let token: string | undefined
-        if (typeof window !== 'undefined') {
-          const raw = window.localStorage.getItem('auth-storage')
-          if (raw) {
-            try {
-              const parsed = JSON.parse(raw)
-              token = parsed?.state?.token
-            } catch (error) {
-              console.error('Failed to parse auth storage', error)
-            }
-          }
-        }
-
-        const headers: HeadersInit = {}
-        if (token) {
-          headers.Authorization = `Bearer ${token}`
-        }
-
-        const response = await fetch(directAudioUrl, { headers })
-        if (!response.ok) {
-          throw new Error(`Audio request failed with status ${response.status}`)
-        }
-
-        const blob = await response.blob()
-        revokeUrl = URL.createObjectURL(blob)
-        setAudioSrc(revokeUrl)
-      } catch (error) {
-        console.error('Unable to load podcast audio', error)
-        setAudioError(t('podcasts.audioUnavailable'))
-        setAudioSrc(undefined)
-      }
-    }
-
-    void loadProtectedAudio()
-
+    })
     return () => {
-      if (revokeUrl) {
-        URL.revokeObjectURL(revokeUrl)
-      }
+      cancelled = true
     }
-  }, [episode.audio_url, episode.audio_file, t])
+  }, [episode.audio_url, episode.audio_file])
+
+  const durationLabel = formatDuration(episode.duration_seconds)
 
   const distance = episode.created
     ? formatDistanceToNow(new Date(episode.created), {
@@ -241,6 +253,7 @@ export function EpisodeCard({ episode, onDelete, deleting, onRetry, retrying }: 
             <p className="text-xs text-muted-foreground">
               {t('podcasts.profile')}: {episode.episode_profile?.name || t('common.unknown')}
               {createdLabel ? ` • ${createdLabel}` : ''}
+              {durationLabel ? ` • ${durationLabel}` : ''}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -259,11 +272,7 @@ export function EpisodeCard({ episode, onDelete, deleting, onRetry, retrying }: 
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4 overflow-hidden">
-                  {audioSrc ? (
-                    <audio controls preload="none" src={audioSrc} className="w-full" />
-                  ) : audioError ? (
-                    <p className="text-sm text-destructive">{audioError}</p>
-                  ) : null}
+                  <EpisodeAudio src={audioSrc} />
 
                   <Tabs defaultValue="summary" className="h-[60vh] flex flex-col">
                     <TabsList className="grid w-full grid-cols-3">
@@ -417,11 +426,7 @@ export function EpisodeCard({ episode, onDelete, deleting, onRetry, retrying }: 
           </div>
         </div>
 
-        {audioSrc ? (
-          <audio controls preload="none" src={audioSrc} className="w-full" />
-        ) : audioError ? (
-          <p className="text-sm text-destructive">{audioError}</p>
-        ) : null}
+        <EpisodeAudio src={audioSrc} />
 
         {isFailed && episode.error_message ? (
           <div className="rounded-md border border-red-200 bg-red-50 p-3 dark:border-red-900 dark:bg-red-950/30">

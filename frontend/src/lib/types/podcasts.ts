@@ -57,6 +57,7 @@ export interface PodcastEpisode {
   briefing: string
   audio_file?: string | null
   audio_url?: string | null
+  duration_seconds?: number | null
   transcript?: Record<string, unknown> | null
   outline?: Record<string, unknown> | null
   created?: string | null

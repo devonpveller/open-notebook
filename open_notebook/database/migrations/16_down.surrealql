@@ -1,0 +1,2 @@
+-- Down migration 16: remove the wiki notebooks-folder sync flag.
+REMOVE FIELD IF EXISTS folder_synced ON TABLE notebook;

@@ -1,0 +1,2 @@
+-- Migration 15 rollback: remove the notebook <-> OB1 thread mapping field.
+REMOVE FIELD IF EXISTS ob_thread_id ON TABLE notebook;

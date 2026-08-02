@@ -1,0 +1,5 @@
+-- Migration 15: Integrated Knowledge System — notebook <-> OB1 thread mapping
+-- A notebook maps 1:1 to an Open Brain research thread; this field holds the
+-- thread UUID and drives the per-notebook triage panel. The notebook table is
+-- SCHEMAFULL, so the field must be defined for ob_thread_id to persist.
+DEFINE FIELD IF NOT EXISTS ob_thread_id ON TABLE notebook TYPE option<string>;

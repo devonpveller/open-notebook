@@ -216,6 +216,10 @@ class PodcastEpisode(ObjectModel):
     audio_file: Optional[str] = Field(
         default=None, description="Path to generated audio file"
     )
+    duration_seconds: Optional[float] = Field(
+        default=None,
+        description="Audio duration in seconds (stamped at generation, backfilled lazily)",
+    )
     transcript: Optional[Dict[str, Any]] = Field(
         default_factory=dict, description="Generated transcript"
     )

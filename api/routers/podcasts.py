@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import unquote, urlparse
@@ -12,6 +13,7 @@ from api.podcast_service import (
     PodcastGenerationResponse,
     PodcastService,
 )
+from open_notebook.utils.audio import probe_duration_seconds
 
 router = APIRouter()
 
@@ -24,6 +26,7 @@ class PodcastEpisodeResponse(BaseModel):
     briefing: str
     audio_file: Optional[str] = None
     audio_url: Optional[str] = None
+    duration_seconds: Optional[float] = None
     transcript: Optional[dict] = None
     outline: Optional[dict] = None
     created: Optional[str] = None
@@ -115,6 +118,21 @@ async def list_podcast_episodes():
                 if audio_path.exists():
                     audio_url = f"/api/podcasts/episodes/{episode.id}/audio"
 
+                    # Backfill duration for episodes generated before the field
+                    # existed. One ffprobe per episode, once ever — persisted so
+                    # steady-state listings never probe.
+                    if episode.duration_seconds is None:
+                        episode.duration_seconds = await asyncio.to_thread(
+                            probe_duration_seconds, str(audio_path)
+                        )
+                        if episode.duration_seconds is not None:
+                            try:
+                                await episode.save()
+                            except Exception as save_err:
+                                logger.warning(
+                                    f"Could not persist duration for {episode.id}: {save_err}"
+                                )
+
             response_episodes.append(
                 PodcastEpisodeResponse(
                     id=str(episode.id),
@@ -124,6 +142,7 @@ async def list_podcast_episodes():
                     briefing=episode.briefing,
                     audio_file=episode.audio_file,
                     audio_url=audio_url,
+                    duration_seconds=episode.duration_seconds,
                     transcript=episode.transcript,
                     outline=episode.outline,
                     created=str(episode.created) if episode.created else None,
@@ -175,6 +194,7 @@ async def get_podcast_episode(episode_id: str):
             briefing=episode.briefing,
             audio_file=episode.audio_file,
             audio_url=audio_url,
+            duration_seconds=episode.duration_seconds,
             transcript=episode.transcript,
             outline=episode.outline,
             created=str(episode.created) if episode.created else None,
@@ -205,10 +225,15 @@ async def stream_podcast_episode_audio(episode_id: str):
     if not audio_path.exists():
         raise HTTPException(status_code=404, detail="Audio file not found on disk")
 
+    # Download as the episode name (e.g. 001-daily-<topic>.mp3), not the uuid.
+    safe_name = "".join(c for c in (episode.name or audio_path.stem) if c.isalnum() or c in (" ", "-", "_", ".")).strip() or audio_path.stem
     return FileResponse(
         audio_path,
         media_type="audio/mpeg",
-        filename=audio_path.name,
+        filename=f"{safe_name}.mp3",
+        # inline: this endpoint feeds <audio> elements; the filename still
+        # applies when the user downloads via the player menu.
+        content_disposition_type="inline",
     )
 
 

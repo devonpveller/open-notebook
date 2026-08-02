@@ -15,6 +15,7 @@ from open_notebook.podcasts.models import (
     SpeakerProfile,
     _resolve_model_config,
 )
+from open_notebook.utils.audio import probe_duration_seconds
 
 try:
     from podcast_creator import configure, create_podcast
@@ -54,6 +55,60 @@ class PodcastGenerationInput(CommandInput):
     episode_name: str
     content: str
     briefing_suffix: Optional[str] = None
+    # When set (and no explicit content), the podcast content inlet is built by
+    # the evidence-validated researcher over this notebook's OB1 thread rather
+    # than a raw full-text dump. See _build_podcast_content().
+    notebook_id: Optional[str] = None
+
+
+async def _build_podcast_content(
+    notebook_id: str, model_id: Optional[str], focus: Optional[str]
+) -> str:
+    """Build the podcast's context inlet from the notebook's OB1 sources using the
+    evidence-validated researcher (same rigor as chat: per-source coverage →
+    bounded MAP grounding → claim-vs-evidence verification → remediation), then
+    REDUCED to clean narrative source material (no citations / validation framing
+    — that would bias the episode toward fact-gathering). Returns "" so callers
+    can fall back to the raw notebook context."""
+    from open_notebook.database import ob1_repository as ob1
+    from open_notebook.domain.notebook import Notebook
+    from open_notebook.research.chat_researcher import ChatResearcher
+
+    if not ob1.ob1_enabled():
+        return ""
+    try:
+        notebook = await Notebook.get(notebook_id)
+        thread_id = await notebook.ensure_ob_thread()
+        if not thread_id:
+            return ""
+
+        async def retrieve(term: str):
+            return await ob1.search_thread_chunks(thread_id, term, limit=8, threshold=0.2)
+
+        async def coverage():
+            out = []
+            for s in await ob1.get_thread_sources(thread_id):
+                for c in await ob1.source_chunk_spread(s["id"], 12):
+                    out.append({
+                        "source_id": s["id"], "title": s.get("title"),
+                        "idx": c["idx"], "content": c["content"], "similarity": 0.5,
+                    })
+            return out
+
+        researcher = await ChatResearcher.create(model_id)
+        return await researcher.research_briefing(
+            focus or "", retrieve, coverage_fn=coverage, max_rounds=2
+        )
+    except Exception as e:
+        logger.warning(f"podcast researcher briefing failed: {e}")
+        return ""
+    finally:
+        try:
+            from open_notebook.database import ob1_repository as ob1
+
+            await ob1.close_current_pool()
+        except Exception:
+            pass
 
 
 class PodcastGenerationOutput(CommandOutput):
@@ -212,7 +267,11 @@ async def generate_podcast_command(
         if input_data.briefing_suffix:
             briefing += f"\n\nAdditional instructions: {input_data.briefing_suffix}"
 
-        # Create the record for the episode and associate with the ongoing command
+        # 6a. Create + save the episode row EARLY — before the potentially slow
+        # researcher briefing — and associate it with the ongoing command. This
+        # makes the processing request appear in the UI within seconds of
+        # submitting (with a 'running' status) instead of only after the whole
+        # content build finishes. Content is filled in just below.
         episode = PodcastEpisode(
             name=input_data.episode_name,
             episode_profile=full_model_dump(episode_profile.model_dump()),
@@ -221,11 +280,50 @@ async def generate_podcast_command(
             if input_data.execution_context
             else None,
             briefing=briefing,
-            content=input_data.content,
+            content=input_data.content or "",
             audio_file=None,
             transcript=None,
             outline=None,
         )
+        await episode.save()
+
+        # 6b. Build the content inlet. When the request carries a notebook_id and
+        # no explicit content, source the episode from the evidence-VALIDATED
+        # researcher over the notebook's OB1 thread (grounded, fact-checked) —
+        # not a raw full-text dump. Fall back to the raw notebook context, then
+        # to whatever content was passed, so generation always has material.
+        podcast_content = input_data.content or ""
+        if not podcast_content and input_data.notebook_id:
+            podcast_content = await _build_podcast_content(
+                input_data.notebook_id,
+                episode_profile.outline_llm,
+                input_data.briefing_suffix,
+            )
+            if podcast_content:
+                logger.info(
+                    f"Built validated researcher briefing for podcast "
+                    f"({len(podcast_content)} chars)"
+                )
+            else:
+                try:
+                    from open_notebook.domain.notebook import Notebook as _NB
+
+                    nb = await _NB.get(input_data.notebook_id)
+                    podcast_content = await nb.get_context()
+                    logger.info(
+                        f"Researcher briefing empty; using raw notebook context "
+                        f"({len(podcast_content)} chars)"
+                    )
+                except Exception as e:
+                    logger.warning(f"notebook context fallback failed: {e}")
+        if not podcast_content:
+            raise ValueError(
+                "No podcast content available — provide content or a notebook_id "
+                "with sources."
+            )
+
+        # Persist the resolved content onto the episode row.
+        episode.content = podcast_content
         await episode.save()
 
         configure("speakers_config", {"profiles": speaker_profiles_dict})
@@ -245,7 +343,7 @@ async def generate_podcast_command(
         logger.info("Starting podcast generation with podcast-creator...")
 
         result = await create_podcast(
-            content=input_data.content,
+            content=podcast_content,
             briefing=briefing,
             episode_name=episode_dir_name,
             output_dir=str(output_dir),
@@ -256,6 +354,8 @@ async def generate_podcast_command(
         episode.audio_file = (
             str(result.get("final_output_file_path")) if result else None
         )
+        if episode.audio_file:
+            episode.duration_seconds = probe_duration_seconds(episode.audio_file)
         episode.transcript = {
             "transcript": full_model_dump(result["transcript"]) if result else None
         }

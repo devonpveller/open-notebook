@@ -1,0 +1,1 @@
+REMOVE FIELD IF EXISTS duration_seconds ON TABLE episode;

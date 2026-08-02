@@ -1,0 +1,4 @@
+-- Podcast episode audio duration in seconds. Stamped at generation time and
+-- lazily backfilled by the episodes list endpoint. The episode table is
+-- schemafull, so without this DEFINE the field is silently dropped on write.
+DEFINE FIELD IF NOT EXISTS duration_seconds ON TABLE episode TYPE option<float>;

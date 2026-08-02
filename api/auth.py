@@ -1,3 +1,4 @@
+import re
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
@@ -7,6 +8,11 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from open_notebook.utils.encryption import get_secret_from_env
+
+# Podcast audio must be reachable by a bare <audio src> element, which cannot
+# attach an Authorization header. The API is loopback/tailnet-only (Tailscale
+# device auth is the trust boundary), so this path bypasses password auth.
+_AUDIO_PATH_RE = re.compile(r"^/api/podcasts/episodes/[^/]+/audio$")
 
 
 class PasswordAuthMiddleware(BaseHTTPMiddleware):
@@ -34,6 +40,10 @@ class PasswordAuthMiddleware(BaseHTTPMiddleware):
 
         # Skip authentication for excluded paths
         if request.url.path in self.excluded_paths:
+            return await call_next(request)
+
+        # Skip authentication for podcast audio (header-less media requests)
+        if _AUDIO_PATH_RE.match(request.url.path):
             return await call_next(request)
 
         # Skip authentication for CORS preflight requests (OPTIONS)

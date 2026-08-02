@@ -1,0 +1,6 @@
+-- Migration 16: Integrated Knowledge System — wiki notebooks-folder sync flag
+-- Marks notebooks created by the wiki `notebooks/` folder sync (B1). Only
+-- folder-synced notebooks are removed when their folder entry disappears (the
+-- OB1 thread + source links are always preserved). The notebook table is
+-- SCHEMAFULL, so the field must be defined for folder_synced to persist.
+DEFINE FIELD IF NOT EXISTS folder_synced ON TABLE notebook TYPE option<bool> DEFAULT false;
