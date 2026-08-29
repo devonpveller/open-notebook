@@ -65,6 +65,24 @@ WORKDIR /app
 COPY --from=backend-builder /app/.venv /app/.venv
 COPY . /app/
 
+# ai-stack fork: overlay the podcast structured-JSON reliability patch onto the
+# baked venv (vendored fix to podcast-creator + esperanto - schema-constrained
+# transcript decoding + resilient parsing; see
+# patches/podcast-json-reliability/README.md). Regenerate the overlay if those
+# deps are bumped, or an upstream fix could be clobbered.
+#
+# 2026-08-29: this step existed ONLY in `Dockerfile`, but the deployed image is
+# built from THIS file - so every image built since 2026-08-02 shipped unpatched
+# and the fix survived only as a hot-patch, until the container was next
+# recreated. The trailing grep makes that failure mode loud: no overlay, no build.
+RUN cp -r /app/patches/podcast-json-reliability/site-packages/. /app/.venv/lib/python3.12/site-packages/ \
+ && /app/.venv/bin/python -m py_compile \
+    /app/.venv/lib/python3.12/site-packages/podcast_creator/retry.py \
+    /app/.venv/lib/python3.12/site-packages/podcast_creator/core.py \
+    /app/.venv/lib/python3.12/site-packages/podcast_creator/nodes.py \
+    /app/.venv/lib/python3.12/site-packages/esperanto/providers/llm/openai_compatible.py \
+ && grep -q PODCAST_JSON_SCHEMA /app/.venv/lib/python3.12/site-packages/podcast_creator/nodes.py
+
 # Copy pre-downloaded tiktoken encoding from builder (outside /data/ — volume-mount safe)
 COPY --from=backend-builder /app/tiktoken-cache /app/tiktoken-cache
 
